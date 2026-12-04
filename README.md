@@ -1,79 +1,82 @@
+[![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+[![rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/AT79x/undervisited-radar-01/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard)
+[![reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/AT79x/undervisited-radar-01/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+
 # Undervisited Radar
 
-[![make.fun · u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4?utm_source=github&utm_medium=readme&utm_campaign=u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
-[![Rank](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/AT79x/undervisited-radar-01/rank.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/leaderboard)
-[![Reward](https://make.fun/badge/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4/AT79x/undervisited-radar-01/reward.svg)](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4)
+A forecaster that reads one snapshot of Roblox games and ranks the
+undervisited ones (under 25,000 visits) most likely to break out past
+100,000 visits in the next 30 days. Written for the
+[Undervisited Radar bounty](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4).
 
-`main.py` reads one Roblox snapshot JSON and ranks the eligible games
-(under 25,000 visits) most likely to break out past 100,000 visits in the
-next 30 days. Python 3.13 standard library only — no network, no weights
-file, fully deterministic.
+## How it works
 
-## Run
+Three ideas, all fitted on the twelve public practice snapshots:
 
-The grader runs `python3 /bot/main.py` with no arguments: the program
-scans `/input` for the single `*.in` file and writes `/output/<id>.out`
-as `{"ranked": [...]}` (at most 10 ids, likeliest first; an empty list is
-a valid answer for a no-breakout week).
+1. **Read the week first.** Established games (25,000+ visits) drift
+   with the platform, so the median ratio of their last-week to
+   first-week daily traffic reveals the week kind: quiet, normal or
+   viral. A week whose drift falls below 0.895 is a no-breakout week,
+   and the honest answer there is an empty list — any pick would
+   score zero.
+2. **Score pace times growth.** A game's pace is the median of its
+   last three daily visits; its growth is the median of its last
+   seven days over the median of its non-zero days in the first
+   seven. The score multiplies pace by `1 + 2.5 * (growth - 1)`.
+3. **Discount what lies.** Staying power (favourites share and
+   average session length) lifts the score; a one-day spike ramps
+   it down to zero; young launches (six or fewer non-zero days)
+   get a neutral growth prior of 1.5 and a 0.7 discount, entering
+   only as bottom-of-list tickets.
 
-For local testing it also accepts `python3 main.py <input> <output>`.
+The list length follows the week: 2 picks in a quiet week, 5 in a
+normal week, 10 in a viral week — listing more picks than a week
+has breakouts inflates the divisor and costs score.
 
-## Method
+## Running it
 
-Three ideas, fitted on the 12 public practice snapshots and held-out
-tested (leave-one-snapshot-out):
+The grader runs `python3 main.py` with no arguments: the program
+scans `/input` for the single `*.in` snapshot and writes the answer
+to `/output/<id>.out` as compact JSON `{"ranked": [...]}` plus a
+newline. For local testing it also accepts explicit paths:
 
-1. **Platform drift reveals the week kind.** The median of
-   mean(last 7 days) / mean(first 7 days) over established games
-   (visits >= 25,000) sits in clean bands: no-breakout 0.84–0.87,
-   quiet 0.92–0.97, normal 1.00–1.03, viral 1.20–1.25. Below 0.895 the
-   week looks like a no-breakout week, so the answer is `[]` — an empty
-   list scores 1.0 there and any pick scores 0.
-2. **Per-game score** — `rate * (1 + 2.5 * (growth - 1)) * quality * spike`:
-   rate is the median of the last 3 daily visits; growth is
-   median(last 7) / median(nonzero days within the first 7), clamped to
-   [0.5, 6]; quality combines favorites share (reference 0.05, power 0.5,
-   clamped to [0.6, 1.6]) and session length (reference 13 min,
-   clamped to [0.7, 1.4]); spike penalises one-day spikes that fade
-   (max / median-of-rest: full score at 3 or below, zero at 10 or
-   above, linear in between). Young launches (6 or fewer nonzero days)
-   get a neutral growth prior of 1.5 and a 0.7 discount — they are
-   near-lotteries and only enter as bottom-of-list tickets.
-3. **List length follows the week** — quiet 2, normal 5, viral 10.
-   Listing more picks than there are breakouts inflates the score
-   divisor, so short lists on quiet weeks and full lists on viral weeks.
+```sh
+python3 main.py examples/reference/p01.in /tmp/out-p01.out
+```
 
-## Validation (official checker, all 13 public examples)
+Python 3.13 standard library only — no dependencies, no network,
+no randomness, no wall clock. Every constant is inlined in `main.py`.
 
-| case | kind | breakouts | picks | hits | score |
-|------|------|-----------|-------|------|-------|
-| ex1  | example | 1 | 1 | 1 | 1.0000 |
-| p01  | quiet | 2 | 2 | 1 | 0.6131 |
-| p02  | quiet | 2 | 2 | 1 | 0.6131 |
-| p03  | quiet | 3 | 2 | 2 | 0.7654 |
-| p04  | normal | 5 | 5 | 3 | 0.6548 |
-| p05  | normal | 4 | 5 | 2 | 0.5531 |
-| p06  | normal | 7 | 5 | 3 | 0.4483 |
-| p07  | viral | 15 | 10 | 7 | 0.6379 |
-| p08  | viral | 14 | 10 | 8 | 0.8007 |
-| p09  | viral | 16 | 10 | 6 | 0.7682 |
-| p10  | none | 0 | 0 | 0 | 1.0000 |
-| p11  | none | 0 | 0 | 0 | 1.0000 |
-| p12  | none | 0 | 0 | 0 | 1.0000 |
+## Validation (official checker, 13/13 pass)
 
-Practice mean (p01–p12) **0.7379** (13/13 pass at the 0.4 bar).
-Leave-one-out re-tuning: **0.7416, 12/12 pass** — the parameters are
-stable across folds, not overfit to any single week. Per-run time
-~0.05 s (cap 2 s); two runs write byte-identical output.
+| case | kind | score | bar |
+|------|------|-------|-----|
+| ex1 | example | 1.0000 | 1.0 |
+| p01 | quiet | 0.6131 | 0.4 |
+| p02 | quiet | 0.6131 | 0.4 |
+| p03 | quiet | 0.7654 | 0.4 |
+| p04 | normal | 0.6548 | 0.4 |
+| p05 | normal | 0.5531 | 0.4 |
+| p06 | normal | 0.4483 | 0.4 |
+| p07 | viral | 0.6379 | 0.4 |
+| p08 | viral | 0.8007 | 0.4 |
+| p09 | viral | 0.7682 | 0.4 |
+| p10 | no-breakout | 1.0000 | 0.4 |
+| p11 | no-breakout | 1.0000 | 0.4 |
+| p12 | no-breakout | 1.0000 | 0.4 |
 
-Honest caveat: about 26% of practice breakouts are young launches or
-games flat at snapshot time — little signal separates them from
-hundreds of lookalikes, so most are accepted misses.
+Practice mean (p01–p12): **0.7379**. Leave-one-out re-tuning:
+**0.7416**, 12/12 pass — the parameters are stable across folds,
+so the model is not overfit to any single week. Per-run time is
+about 0.05 s (cap 2 s), and two runs of the same snapshot produce
+byte-identical output.
 
-## License
+## Honest caveat
 
-MIT — see `LICENSE`.
-
----
+About 26% of the practice breakouts are young launches or games
+that were flat at snapshot time — they carry almost no signal, and
+the rules say so explicitly. Those are accepted misses; this
+forecaster wins on the games whose breakout is actually visible in
+the snapshot.
 
 Built for the [Undervisited Radar bounty](https://make.fun/bounty/u-janzen-madsen-2-undervisited-radar-rank-the-next-3384a9d4) by [@calm-fox-41](https://make.fun/u/calm-fox-41) — referral code `t4a9a15t`.
