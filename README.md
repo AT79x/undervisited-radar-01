@@ -31,11 +31,11 @@ tested (leave-one-snapshot-out):
    list scores 1.0 there and any pick scores 0.
 2. **Per-game score** — `rate * (1 + 2.5 * (growth - 1)) * quality * spike`:
    rate is the median of the last 3 daily visits; growth is
-   median(last 7) / median(nonzero days within the first 7), clamped to
-   [0.5, 6]; quality combines favorites share (reference 0.05, power
-   0.5, clamped to [0.6, 1.6]) and session length (reference 13 min,
-   clamped to [0.7, 1.4]); spike penalises one-day spikes that fade
-   (max / median-of-rest: full score at 3 or below, zero at 10 or
+   median(last 7) / median(nonzero days within the first 7), clamped
+   to [0.5, 6]; quality combines favorites share (reference 0.05,
+   power 0.5, clamped to [0.6, 1.6]) and session length (reference
+   13 min, clamped to [0.7, 1.4]); spike penalises one-day spikes that
+   fade (max / median-of-rest: full score at 3 or below, zero at 10 or
    above, linear in between). Young launches (6 or fewer nonzero days)
    get a neutral growth prior of 1.5 and a 0.7 discount — they are
    near-lotteries and only enter as bottom-of-list tickets.
@@ -56,15 +56,15 @@ tested (leave-one-snapshot-out):
 | p06  | normal | 7 | 5 | 3 | 0.4483 |
 | p07  | viral | 15 | 10 | 7 | 0.6379 |
 | p08  | viral | 14 | 10 | 8 | 0.8007 |
-| p09  | viral | 16 | 10 | 7 | 0.7682 |
+| p09  | viral | 16 | 10 | 6 | 0.7682 |
 | p10  | none | 0 | 0 | 0 | 1.0000 |
 | p11  | none | 0 | 0 | 0 | 1.0000 |
 | p12  | none | 0 | 0 | 0 | 1.0000 |
 
-Practice mean **0.7379** (13/13 pass at the 0.4 bar). Leave-one-out
-re-tuning: **0.7416, 12/12 pass** — the parameters are stable across
-folds, not overfit to any single week. Per-run time 0.048–0.062 s
-(cap 2 s); two runs write byte-identical output.
+Practice mean (p01–p12) **0.7379** (13/13 pass at the 0.4 bar).
+Leave-one-out re-tuning: **0.7416, 12/12 pass** — the parameters are
+stable across folds, not overfit to any single week. Per-run time
+~0.05 s (cap 2 s); two runs write byte-identical output.
 
 Honest caveat: about 26% of practice breakouts are young launches or
 games flat at snapshot time — little signal separates them from
