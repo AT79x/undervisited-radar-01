@@ -1,51 +1,43 @@
 #!/usr/bin/env python3
-"""Undervisited Radar: rank the Roblox games most likely to break out.
+"""Undervisited Radar: rank the next Roblox breakout from a snapshot.
 
-Reads one snapshot JSON from /input/<id>.in and writes {"ranked": [...]} to
-/output/<id>.out. Pure Python 3.13 stdlib, fully deterministic (no randomness,
-no wall clock), runs in milliseconds on ~340 games.
+Reads one snapshot JSON (games with 14 daily visit counts) and writes a
+ranked list of at most 10 eligible game ids (visits < 25000) most likely
+to pass 100,000 visits within the 30 days after the snapshot.
 
-Method (fitted on the 12 public practice snapshots, leave-one-out validated):
-  * Platform drift: the median last-7/first-7 daily-visits ratio over
-    established games (visits >= 25,000) reveals the week kind. Drift below
-    0.895 means a no-breakout week -> emit nothing (an empty list scores 1
-    there and any pick scores 0). Drift < 0.99 is a quiet week (list 2),
-    < 1.10 a normal week (list 5), otherwise a viral week (list 10).
-  * Per eligible game (< 25,000 visits) a projected-30-day score:
-      rate    = median of the last 3 daily visits (robust to a one-day spike)
-      growth  = median(last 7) / median(first 7 nonzero days), clamped to
-                [0.5, 6]  (sustained growth; a single spike cannot fake it)
-      spike   = max daily / median of the rest; penalty ramps from 1 at
-                spike <= 3 down to 0 at spike >= 10 (one-day spikes fade)
-      quality = (favorites/visits / 0.05)^0.5, clamped [0.6, 1.6], times
-                (avg_session_min / 13)^1.0, clamped [0.7, 1.4]
-      score   = rate * (1 + 2 * (growth - 1)) * quality * spike_penalty
-    Games with fewer than 7 nonzero days are young launches: growth is
-    unknowable from a few days, so they get a neutral prior (1.5) and a 0.7
-    discount -- they only enter as bottom-of-list lottery tickets.
-  * Picks are sorted by score (ties broken by game id) and cut to the
-    week-kind list length. Extra picks past the expected breakout count
-    cost points (they inflate the divisor), so short lists on quiet weeks.
+Method (fitted on the 12 public practice snapshots, held-out tested):
+- Platform drift over established games reveals the week kind; below
+  0.895 the week looks like a no-breakout week, so the answer is [].
+- Per-game score: rate * (1 + 2.5 * (growth - 1)) * quality * spike,
+  where rate is the median of the last 3 daily visits, growth is
+  median(last 7) / median(nonzero days within the first 7) clamped to
+  [0.5, 6], quality combines favorites share and session length, and
+  spike penalises one-day spikes that fade.
+- List length follows the week: quiet 2, normal 5, viral 10.
+
+Deterministic: no randomness, no wall clock, explicit sort key.
+Python 3.13 standard library only.
 """
+
 import json
-import math
 import os
 import statistics
 import sys
 
-# --- fitted constants (practice snapshots p01-p12, leave-one-out mean 0.716) ---
-EMPTY_DRIFT = 0.895    # below this drift: no-breakout week -> empty list
-QUIET_DRIFT = 0.99     # below this: quiet week -> 2 picks
-VIRAL_DRIFT = 1.10     # at/above this: viral week -> 10 picks
+EMPTY_DRIFT = 0.895
+QUIET_DRIFT = 0.99
+VIRAL_DRIFT = 1.10
 N_QUIET = 2
 N_NORMAL = 5
 N_VIRAL = 10
-GROWTH_W = 2.0         # weight of (growth - 1) in the projection
+GROWTH_W = 2.5
+GROWTH_FLOOR = 0.5
 GROWTH_CAP = 6.0
-YOUNG_GROWTH = 1.5     # prior for games with < 7 nonzero days
-YOUNG_MULT = 0.7       # discount for young launches
-SPIKE_LO = 3.0         # spike penalty: full score at or below this
-SPIKE_HI = 10.0        # spike penalty: zero score at or above this
+YOUNG_GROWTH = 1.5
+YOUNG_MULT = 0.7
+YOUNG_NZ = 6
+SPIKE_LO = 3.0
+SPIKE_HI = 10.0
 FAV_REF = 0.05
 FAV_LO = 0.6
 FAV_CAP = 1.6
@@ -54,115 +46,110 @@ SESS_REF = 13.0
 SESS_LO = 0.7
 SESS_CAP = 1.4
 SESS_POW = 1.0
-
-
-def median(xs):
-    return statistics.median(xs) if xs else 0.0
+ELIGIBLE_VISITS = 25000
 
 
 def clamp(x, lo, hi):
     return lo if x < lo else hi if x > hi else x
 
 
-def drift(snap):
-    """Median last-7/first-7 mean ratio over established games."""
-    vals = []
-    for g in snap["games"]:
-        if g["visits"] < 25000:
+def platform_drift(games):
+    """Median over established games of mean(last 7) / mean(first 7)."""
+    ratios = []
+    for game in games:
+        if game["visits"] < ELIGIBLE_VISITS:
             continue
-        d = g["daily_visits"]
-        first = sum(d[:7]) / 7.0
-        if first > 0:
-            vals.append((sum(d[-7:]) / 7.0) / first)
-    return statistics.median(vals) if vals else 1.0
+        daily = game["daily_visits"]
+        first_mean = sum(daily[:7]) / 7.0
+        last_mean = sum(daily[-7:]) / 7.0
+        if first_mean > 0:
+            ratios.append(last_mean / first_mean)
+    if not ratios:
+        return 1.0
+    return statistics.median(ratios)
 
 
-def game_score(g):
-    d = g["daily_visits"]
-    nz = [x for x in d if x > 0]
-    nzn = len(nz)
-    if nzn == 0:
-        return -1.0
-    rate = median(d[-3:])
-    if rate <= 0:
-        return -1.0
-    if nzn < 7:
+def score_game(game):
+    daily = game["daily_visits"]
+    nz = sum(1 for v in daily if v > 0)
+    rate = statistics.median(daily[-3:])
+    if nz <= YOUNG_NZ:
         growth = YOUNG_GROWTH
+        young = True
     else:
-        first7 = median([x for x in d[:7] if x > 0])
-        growth = (median(d[-7:]) / first7) if first7 > 0 else 0.0
-    growth = clamp(growth, 0.5, GROWTH_CAP)
-    ordered = sorted(d)
-    rest = median(ordered[:-1]) if len(ordered) > 1 else 0.0
-    spike = (max(d) / rest) if rest > 0 else (99.0 if max(d) > 0 else 0.0)
-    if spike <= SPIKE_LO:
-        sp = 1.0
-    elif spike >= SPIKE_HI:
-        sp = 0.0
+        first7_nonzero = [v for v in daily[:7] if v > 0]
+        base = statistics.median(first7_nonzero) if first7_nonzero else 0.0
+        if base > 0:
+            growth = statistics.median(daily[-7:]) / base
+        else:
+            growth = YOUNG_GROWTH
+        young = False
+    growth = clamp(growth, GROWTH_FLOOR, GROWTH_CAP)
+    visits = game["visits"]
+    fav_ratio = game["favorites"] / visits if visits > 0 else 0.0
+    fav = clamp((fav_ratio / FAV_REF) ** FAV_POW, FAV_LO, FAV_CAP)
+    sess = clamp((game["avg_session_min"] / SESS_REF) ** SESS_POW,
+                 SESS_LO, SESS_CAP)
+    quality = fav * sess
+    peak = max(daily)
+    rest = list(daily)
+    rest.remove(peak)
+    med_rest = statistics.median(rest) if rest else 0.0
+    if med_rest > 0:
+        spike_ratio = peak / med_rest
+    elif peak > 0:
+        spike_ratio = float("inf")
     else:
-        sp = (SPIKE_HI - spike) / (SPIKE_HI - SPIKE_LO)
-    fav = g["favorites"] / max(1, g["visits"])
-    sess = g["avg_session_min"]
-    qfav = clamp(fav / FAV_REF, FAV_LO, FAV_CAP) ** FAV_POW
-    qsess = clamp(sess / SESS_REF, SESS_LO, SESS_CAP) ** SESS_POW
-    score = rate * (1.0 + GROWTH_W * (growth - 1.0)) * qfav * qsess * sp
-    if nzn < 7:
+        spike_ratio = 1.0
+    if spike_ratio <= SPIKE_LO:
+        spike = 1.0
+    elif spike_ratio >= SPIKE_HI:
+        spike = 0.0
+    else:
+        spike = (SPIKE_HI - spike_ratio) / (SPIKE_HI - SPIKE_LO)
+    score = rate * (1.0 + GROWTH_W * (growth - 1.0)) * quality * spike
+    if young:
         score *= YOUNG_MULT
     return score
 
 
-def rank(snap):
-    dr = drift(snap)
-    if dr < EMPTY_DRIFT:
+def rank(snapshot):
+    games = snapshot["games"]
+    drift = platform_drift(games)
+    if drift < EMPTY_DRIFT:
         return []
-    cands = []
-    for g in snap["games"]:
-        if g["visits"] >= 25000:
-            continue
-        s = game_score(g)
-        if s > 0:
-            cands.append((s, g["id"]))
-    cands.sort(key=lambda t: (-t[0], t[1]))
-    if dr < QUIET_DRIFT:
-        n = N_QUIET
-    elif dr < VIRAL_DRIFT:
-        n = N_NORMAL
+    if drift < QUIET_DRIFT:
+        limit = N_QUIET
+    elif drift < VIRAL_DRIFT:
+        limit = N_NORMAL
     else:
-        n = N_VIRAL
-    return [gid for _, gid in cands[:n]]
+        limit = N_VIRAL
+    scored = []
+    for game in games:
+        if game["visits"] >= ELIGIBLE_VISITS:
+            continue
+        scored.append((score_game(game), game["id"]))
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    return [game_id for _, game_id in scored[:limit]]
 
 
-def find_paths():
-    """How the entry learns its paths: argv wins (local testing), otherwise
-    the single case file mounted read-only under /input, answered at /output.
-    The grader runs `python3 /bot/main.py` with no arguments, stdin closed,
-    exactly one <id>.in under /input."""
-    if len(sys.argv) >= 3:
-        return sys.argv[1], sys.argv[2]
-    names = sorted(
-        n for n in os.listdir("/input") if n.endswith(".in")
-    ) if os.path.isdir("/input") else []
-    if not names:
-        return None, None
-    case = names[0]
-    return os.path.join("/input", case), os.path.join(
-        "/output", case[:-3] + ".out")
-
-
-def main():
-    in_path, out_path = find_paths()
-    if in_path is None:
-        return 0
-    with open(in_path, "r", encoding="utf-8") as f:
-        snap = json.load(f)
-    picks = rank(snap)
-    out_dir = os.path.dirname(out_path)
-    if out_dir:
-        os.makedirs(out_dir, exist_ok=True)
-    with open(out_path, "w", encoding="utf-8") as f:
-        f.write(json.dumps({"ranked": picks}, separators=(",", ":")) + "\n")
+def main(argv):
+    if len(argv) >= 3:
+        in_path, out_path = argv[1], argv[2]
+    else:
+        in_files = sorted(f for f in os.listdir("/input")
+                          if f.endswith(".in"))
+        in_path = os.path.join("/input", in_files[0])
+        case_id = in_files[0][:-3]
+        out_path = os.path.join("/output", case_id + ".out")
+    with open(in_path, "r", encoding="utf-8") as fh:
+        snapshot = json.load(fh)
+    ranked = rank(snapshot)
+    with open(out_path, "w", encoding="utf-8") as fh:
+        fh.write(json.dumps({"ranked": ranked},
+                            separators=(",", ":")) + "\n")
     return 0
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(main(sys.argv))
